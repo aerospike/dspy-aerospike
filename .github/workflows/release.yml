@@ -5,11 +5,11 @@ name: Release
 #
 # Runs in one of three modes, resolved by the `version` job:
 #   release  push of a version tag (vX.Y.Z, vX.Y.ZrcN, ...). The tag minus its leading v must equal
-#            the version in pyproject.toml. Deploys, creates the release bundle, and promotes it to
+#            the package version (pyproject.toml, or VERSION if dynamic). Deploys, creates the release bundle, and promotes it to
 #            DEV and TEST.
-#   dev      workflow_dispatch on any branch. Deploys as <pyproject.toml version>.dev<run number>
+#   dev      workflow_dispatch on any branch. Deploys as <package version>.dev<run number>
 #            and creates no release bundle. The dry-run input builds and signs without uploading.
-#   check    pull request touching this workflow or pyproject.toml. Same as dev, always dry run.
+#   check    pull request touching this workflow, pyproject.toml or VERSION. Same as dev, always dry run.
 
 on:
   push:
@@ -19,6 +19,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - pyproject.toml
+      - VERSION
   workflow_dispatch:
     inputs:
       dry-run:
@@ -70,7 +71,18 @@ jobs:
             exit 0
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
-          project_version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          # The package version is [project].version, or the VERSION file when pyproject.toml
+          # declares the version dynamic (setuptools: [tool.setuptools.dynamic] version = {file = "VERSION"}).
+          project_version="$(python3 -c '
+          import pathlib, sys, tomllib
+          p = tomllib.load(open("pyproject.toml", "rb"))["project"]
+          if "version" in p:
+              print(p["version"])
+          elif "version" in p.get("dynamic", []) and pathlib.Path("VERSION").is_file():
+              print(pathlib.Path("VERSION").read_text().strip())
+          else:
+              sys.exit("pyproject.toml has no [project].version and no dynamic version read from VERSION")
+          ')"
           # Gated on the event rather than the ref: a dispatch can also be started from a tag in
           # the web UI, and that must stay a dev build.
           if [ "$EVENT" = "push" ]; then
@@ -114,10 +126,16 @@ jobs:
       build-type: ${{ needs.version.outputs.is-release == 'true' && 'release' || 'dev' }}
       gh-artifact-directory: output
       # The pypi deploy reads the version from the wheel metadata, so it is stamped into
-      # pyproject.toml before building. A release leaves the file unchanged.
+      # pyproject.toml (static version) or VERSION (dynamic version) before building. A release
+      # leaves the files unchanged.
       build-script: >-
+        if grep -q '^version = "' pyproject.toml; then
         sed -i -E 's/^version = "[^"]*"$/version = "${{ needs.version.outputs.version }}"/' pyproject.toml &&
-        grep -qx 'version = "${{ needs.version.outputs.version }}"' pyproject.toml &&
+        grep -qx 'version = "${{ needs.version.outputs.version }}"' pyproject.toml;
+        else
+        printf '%s\n' '${{ needs.version.outputs.version }}' > VERSION &&
+        grep -qx '${{ needs.version.outputs.version }}' VERSION;
+        fi &&
         python -m build && mkdir -p output && mv dist/*.whl dist/*.tar.gz output/
       matrix-json: >-
         {"include":[
