@@ -9,7 +9,8 @@ name: Release
 #            DEV and TEST.
 #   dev      workflow_dispatch on any branch. Deploys as <package version>.dev<run number>
 #            and creates no release bundle. The dry-run input builds and signs without uploading.
-#   check    pull request touching this workflow, pyproject.toml or VERSION. Same as dev, always dry run.
+#   check    pull request touching this workflow, pyproject.toml or VERSION. Builds the dev-version
+#            distributions locally, without JFrog authentication, signing or uploading.
 
 on:
   push:
@@ -114,9 +115,50 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Resolved version ${version} (release: ${is_release}, dry run: ${dry_run})"
 
+  # Pull requests (including ones from forks, which get no OIDC token) build the distributions
+  # locally without JFrog. The same version stamping as the release build is used.
+  check-build:
+    name: Check Release Build
+    needs: version
+    if: github.event_name == 'pull_request' && needs.version.outputs.skip != 'true'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Build distributions
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if grep -q '^version = "' pyproject.toml; then
+            sed -i -E "s/^version = \"[^\"]*\"$/version = \"${PACKAGE_VERSION}\"/" pyproject.toml
+            grep -qx "version = \"${PACKAGE_VERSION}\"" pyproject.toml
+          else
+            printf '%s\n' "${PACKAGE_VERSION}" > VERSION
+            grep -qx "${PACKAGE_VERSION}" VERSION
+          fi
+          python -m pip install build
+          python -m build
+
   artifacts-cicd:
     needs: version
-    if: needs.version.outputs.skip != 'true'
+    # The shared workflow authenticates to JFrog even in dry-run mode, so it never runs on PRs.
+    if: github.event_name != 'pull_request' && needs.version.outputs.skip != 'true'
     uses: aerospike/shared-workflows/.github/workflows/reusable_artifacts-cicd.yaml@f7d1ce30b376733a51ea05b99f20646d0e248afc # unreleased main after v5.0.0
     with:
       gh-workflows-ref: f7d1ce30b376733a51ea05b99f20646d0e248afc # must match the @ref above
