@@ -119,6 +119,7 @@ class AerospikeRM(dspy.Retrieve):
 
         if not isinstance(aerospike_client, Cluster):
             raise TypeError("aerospike_client must be a synchronous aerospike_sdk.sync.Cluster")
+        self._validate_cluster_capabilities(aerospike_client)
 
         super().__init__(k=k, callbacks=callbacks)
         self._namespace = namespace
@@ -132,6 +133,14 @@ class AerospikeRM(dspy.Retrieve):
             self._score_name += "_"
         self._dataset = DataSet.of(namespace, set_name)
         self._session = aerospike_client.create_session()
+
+    @staticmethod
+    def _validate_cluster_capabilities(cluster: Cluster) -> None:
+        if not (cluster.supports_vector() and cluster.supports_query_top_k()):
+            raise RuntimeError(
+                "AerospikeRM requires native vector expressions and Top-K queries. "
+                "Use a connected cluster running Aerospike Server 8.2.1 or later on every node."
+            )
 
     @staticmethod
     def _validate_k(k: int) -> None:
@@ -208,12 +217,8 @@ class AerospikeRM(dspy.Retrieve):
 
         from aerospike_sdk import BinDataType, Exp, Vector, VectorDistanceMetric
 
-        cluster = self._aerospike_client
-        if not (cluster.supports_vector() and cluster.supports_query_top_k()):
-            raise RuntimeError(
-                "AerospikeRM requires native vector expressions and Top-K queries. "
-                "Use a connected cluster running Aerospike Server 8.2.1 or later on every node."
-            )
+        # Membership can change after the retriever has been constructed.
+        self._validate_cluster_capabilities(self._aerospike_client)
         embeddings = self._embed_queries(queries)
         metric = VectorDistanceMetric.COSINE_SIMILARITY
         use_top_k = effective_k <= 1000  # SDK limit

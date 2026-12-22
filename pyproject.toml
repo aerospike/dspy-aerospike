@@ -11,6 +11,7 @@ requires-python = ">=3.11"
 license = "Apache-2.0 AND MIT"
 license-files = ["LICENSE", "LICENSE-DSPY"]
 dependencies = [
+    # Keep the SDK at the release validated for native vectors and Top-K.
     "aerospike-sdk==1.1.0",
     "dspy>=3.5,<4",
 ]
@@ -23,7 +24,7 @@ dev = [
 ]
 
 [project.urls]
-Repository = "https://github.com/lszinv/dspy-aerospike"
+Repository = "https://github.com/aerospike/dspy-aerospike"
 
 [tool.setuptools.dynamic]
 version = {file = "VERSION"}

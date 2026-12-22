@@ -84,7 +84,7 @@ def test_constructor_initializes_base_and_creates_one_session(client, embedder):
     assert retriever._dataset.namespace == "test"
     assert retriever._dataset.set_name == "documents"
     client.create_session.assert_called_once_with()
-    assert client.mock_calls == [call.create_session()]
+    assert client.mock_calls == [call.supports_vector(), call.supports_query_top_k(), call.create_session()]
     embedder.assert_not_called()
 
 
@@ -161,6 +161,18 @@ def test_requires_synchronous_sdk_cluster(client, embedder):
         AerospikeRM("test", "documents", object(), embedder)
 
 
+@pytest.mark.parametrize("unsupported", ["supports_vector", "supports_query_top_k"])
+def test_constructor_rejects_unsupported_cluster_before_creating_session(client, embedder, unsupported):
+    getattr(client, unsupported).return_value = False
+
+    with pytest.raises(RuntimeError, match=r"vector expressions and Top-K.*8\.2\.1.*every node"):
+        AerospikeRM("test", "documents", client, embedder)
+
+    client.create_session.assert_not_called()
+    client.close.assert_not_called()
+    embedder.assert_not_called()
+
+
 def test_session_creation_errors_propagate_without_closing_caller_client(client, embedder):
     error = RuntimeError("session unavailable")
     client.create_session.side_effect = error
@@ -185,8 +197,8 @@ def test_constructor_does_not_read_environment(client, embedder):
 
 
 def test_zero_k_returns_empty_without_new_sessions_or_embedding(client, embedder):
-    client.supports_vector.return_value = False
     retriever = AerospikeRM("test", "documents", client, embedder, k=0)
+    client.supports_vector.return_value = False
     session = retriever._session
 
     assert retriever("first") == []
@@ -194,8 +206,8 @@ def test_zero_k_returns_empty_without_new_sessions_or_embedding(client, embedder
     assert retriever.forward("fourth", k=0, unused=True) == []
     assert retriever._session is session
     client.create_session.assert_called_once_with()
-    client.supports_vector.assert_not_called()
-    client.supports_query_top_k.assert_not_called()
+    client.supports_vector.assert_called_once_with()
+    client.supports_query_top_k.assert_called_once_with()
     client.close.assert_not_called()
     embedder.assert_not_called()
 
@@ -333,34 +345,31 @@ def test_batches_embedding_and_flattens_results_in_query_order(client, embedder,
     assert retriever._session.query.call_count == 2
     assert query_api.stream.close.call_count == 2
     client.create_session.assert_called_once_with()
-    client.supports_vector.assert_called_once_with()
-    client.supports_query_top_k.assert_called_once_with()
     client.close.assert_not_called()
 
 
 @pytest.mark.parametrize("queries", ["", [], ["", ""]])
 def test_empty_queries_do_not_embed_or_query(client, embedder, query_api, queries):
-    client.supports_vector.return_value = False
     retriever = AerospikeRM("test", "documents", client, embedder)
+    client.supports_vector.return_value = False
 
     assert retriever(queries) == []
 
     embedder.assert_not_called()
     retriever._session.query.assert_not_called()
-    client.supports_vector.assert_not_called()
-    client.supports_query_top_k.assert_not_called()
+    client.supports_vector.assert_called_once_with()
+    client.supports_query_top_k.assert_called_once_with()
 
 
 @pytest.mark.parametrize("unsupported", ["supports_vector", "supports_query_top_k"])
 @pytest.mark.parametrize("k", [3, 1001])
-def test_unsupported_cluster_fails_before_embedding_or_query(client, embedder, unsupported, k):
-    getattr(client, unsupported).return_value = False
+def test_cluster_losing_support_fails_before_embedding_or_query(client, embedder, unsupported, k):
     retriever = AerospikeRM("test", "documents", client, embedder)
+    getattr(client, unsupported).return_value = False
 
     with pytest.raises(RuntimeError, match=r"vector expressions and Top-K.*8\.2\.1.*every node"):
         retriever("question", k=k)
 
-    getattr(client, unsupported).assert_called_once_with()
     embedder.assert_not_called()
     retriever._session.query.assert_not_called()
     client.close.assert_not_called()
