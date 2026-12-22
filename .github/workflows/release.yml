@@ -9,7 +9,8 @@ name: Release
 #            DEV and TEST.
 #   dev      workflow_dispatch on any branch. Deploys as <package version>.dev<run number>
 #            and creates no release bundle. The dry-run input builds and signs without uploading.
-#   check    pull request touching this workflow, pyproject.toml or VERSION. Same as dev, always dry run.
+#   check    pull request touching this workflow, pyproject.toml or VERSION. Builds unsigned
+#            distributions without accessing JFrog or signing secrets.
 
 on:
   push:
@@ -38,6 +39,8 @@ jobs:
   version:
     name: Resolve Version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.v.outputs.version }}
       is-release: ${{ steps.v.outputs.is-release }}
@@ -114,9 +117,45 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Resolved version ${version} (release: ${is_release}, dry run: ${dry_run})"
 
+  check-package:
+    name: Build Python Distributions
+    needs: version
+    if: github.event_name == 'pull_request' && needs.version.outputs.skip != 'true'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Build wheel and source distribution
+        run: |
+          python -m pip install build
+          python -m build
+
+      - name: Upload unsigned distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-distributions
+          path: dist/
+          if-no-files-found: error
+
   artifacts-cicd:
     needs: version
-    if: needs.version.outputs.skip != 'true'
+    # The reusable workflow authenticates to JFrog even for dry runs.
+    if: github.event_name != 'pull_request' && needs.version.outputs.skip != 'true'
     uses: aerospike/shared-workflows/.github/workflows/reusable_artifacts-cicd.yaml@f7d1ce30b376733a51ea05b99f20646d0e248afc # unreleased main after v5.0.0
     with:
       gh-workflows-ref: f7d1ce30b376733a51ea05b99f20646d0e248afc # must match the @ref above
