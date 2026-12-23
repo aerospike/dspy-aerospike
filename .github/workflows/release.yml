@@ -9,8 +9,8 @@ name: Release
 #            DEV and TEST.
 #   dev      workflow_dispatch on any branch. Deploys as <package version>.dev<run number>
 #            and creates no release bundle. The dry-run input builds and signs without uploading.
-#   check    pull request touching this workflow, pyproject.toml or VERSION. Builds unsigned
-#            distributions without accessing JFrog or signing secrets.
+#   check    pull request touching this workflow, pyproject.toml or VERSION. Builds the dev-version
+#            distributions locally and uploads them as unsigned GitHub Actions artifacts, without JFrog.
 
 on:
   push:
@@ -117,8 +117,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Resolved version ${version} (release: ${is_release}, dry run: ${dry_run})"
 
-  check-package:
-    name: Build Python Distributions
+  # Pull requests (including ones from forks, which get no OIDC token) build the distributions
+  # locally without JFrog. The same version stamping as the release build is used.
+  check-build:
+    name: Check Release Build
     needs: version
     if: github.event_name == 'pull_request' && needs.version.outputs.skip != 'true'
     runs-on: ubuntu-22.04
@@ -140,8 +142,18 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build wheel and source distribution
+      - name: Build distributions
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.version }}
         run: |
+          set -euo pipefail
+          if grep -q '^version = "' pyproject.toml; then
+            sed -i -E "s/^version = \"[^\"]*\"$/version = \"${PACKAGE_VERSION}\"/" pyproject.toml
+            grep -qx "version = \"${PACKAGE_VERSION}\"" pyproject.toml
+          else
+            printf '%s\n' "${PACKAGE_VERSION}" > VERSION
+            grep -qx "${PACKAGE_VERSION}" VERSION
+          fi
           python -m pip install build
           python -m build
 
@@ -154,11 +166,10 @@ jobs:
 
   artifacts-cicd:
     needs: version
-    # The reusable workflow authenticates to JFrog even for dry runs.
+    # The shared workflow authenticates to JFrog even in dry-run mode, so it never runs on PRs.
     if: github.event_name != 'pull_request' && needs.version.outputs.skip != 'true'
-    uses: aerospike/shared-workflows/.github/workflows/reusable_artifacts-cicd.yaml@f7d1ce30b376733a51ea05b99f20646d0e248afc # unreleased main after v5.0.0
+    uses: aerospike/shared-workflows/.github/workflows/reusable_artifacts-cicd.yaml@2d5c25e61a55016516634c1c75e465d79ec699b4 # v5.2.0
     with:
-      gh-workflows-ref: f7d1ce30b376733a51ea05b99f20646d0e248afc # must match the @ref above
       jf-project: connect
       jf-build-name: dspy-aerospike
       version: ${{ needs.version.outputs.version }}
@@ -194,9 +205,8 @@ jobs:
   create-release-bundle:
     needs: [version, artifacts-cicd]
     if: needs.version.outputs.is-release == 'true'
-    uses: aerospike/shared-workflows/.github/workflows/reusable_create-release-bundle.yaml@f7d1ce30b376733a51ea05b99f20646d0e248afc # unreleased main after v5.0.0
+    uses: aerospike/shared-workflows/.github/workflows/reusable_create-release-bundle.yaml@2d5c25e61a55016516634c1c75e465d79ec699b4 # v5.2.0
     with:
-      gh-workflows-ref: f7d1ce30b376733a51ea05b99f20646d0e248afc # must match the @ref above
       jf-project: connect
       jf-build-names: ${{ needs.artifacts-cicd.outputs.jf-build-name }}:${{ needs.artifacts-cicd.outputs.jf-build-id }}
       jf-bundle-name: dspy-aerospike
@@ -205,9 +215,8 @@ jobs:
 
   promote-dev:
     needs: create-release-bundle
-    uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@f7d1ce30b376733a51ea05b99f20646d0e248afc # unreleased main after v5.0.0
+    uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@2d5c25e61a55016516634c1c75e465d79ec699b4 # v5.2.0
     with:
-      gh-workflows-ref: f7d1ce30b376733a51ea05b99f20646d0e248afc # must match the @ref above
       jf-project: connect
       jf-bundle-name: dspy-aerospike
       version: ${{ needs.create-release-bundle.outputs.bundle-version }}
@@ -215,9 +224,8 @@ jobs:
 
   promote-test:
     needs: [create-release-bundle, promote-dev]
-    uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@f7d1ce30b376733a51ea05b99f20646d0e248afc # unreleased main after v5.0.0
+    uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@2d5c25e61a55016516634c1c75e465d79ec699b4 # v5.2.0
     with:
-      gh-workflows-ref: f7d1ce30b376733a51ea05b99f20646d0e248afc # must match the @ref above
       jf-project: connect
       jf-bundle-name: dspy-aerospike
       version: ${{ needs.create-release-bundle.outputs.bundle-version }}
